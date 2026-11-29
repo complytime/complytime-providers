@@ -48,13 +48,14 @@ func ParseARF(reader io.Reader) (*xmlquery.Node, error) {
 }
 
 // IsSkippableResult returns true for XCCDF result statuses that should
-// be excluded from scan assessments. "notselected" means the rule was
-// not selected for evaluation in the tailoring profile and carries no
-// compliance signal. "notapplicable" is NOT skippable — it indicates
-// the rule was evaluated but does not apply to the target, which is
-// meaningful compliance information reported as RESULT_SKIPPED.
+// be excluded from scan assessments. "notselected" and "notchecked" mean
+// the rule carried no compliance signal ("notchecked" = rule evaluated with
+// no check element), so they are dropped before mapping. "notapplicable"
+// is NOT skippable: the rule was evaluated but does not apply to the
+// target, which is meaningful compliance information reported as
+// RESULT_SKIPPED.
 func IsSkippableResult(resultText string) bool {
-	return resultText == "notselected"
+	return resultText == "notselected" || resultText == "notchecked"
 }
 
 // FindOVALCheckContentRef locates the check-content-ref element for the
