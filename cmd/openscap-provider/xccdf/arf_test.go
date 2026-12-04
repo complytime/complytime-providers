@@ -20,6 +20,7 @@ func TestIsSkippableResult(t *testing.T) {
 		{"pass is not skippable", "pass", false},
 		{"fail is not skippable", "fail", false},
 		{"error is not skippable", "error", false},
+		{"notapplicable is not skippable", "notapplicable", false},
 		{"empty is not skippable", "", false},
 	}
 	for _, tt := range tests {
