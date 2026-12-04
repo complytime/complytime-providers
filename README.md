@@ -15,7 +15,7 @@ Compliance-scanning provider plugins for the [complyctl](https://github.com/comp
 Requires Go 1.26 or higher.
 
 ```bash
-make build                    # Build all provider binaries to bin/
+make build                    # Build all provider binaries to bin
 make build-openscap-provider  # Build openscap provider only
 make build-ampel-provider     # Build ampel provider only
 make build-opa-provider       # Build opa provider only
