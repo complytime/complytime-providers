@@ -15,10 +15,12 @@ func TestIsSkippableResult(t *testing.T) {
 		expected bool
 	}{
 		{"notselected is skippable", "notselected", true},
-		{"notapplicable is not skippable", "notapplicable", false},
+		{"notchecked is skippable", "notchecked", true},
+
 		{"pass is not skippable", "pass", false},
 		{"fail is not skippable", "fail", false},
 		{"error is not skippable", "error", false},
+		{"notapplicable is not skippable", "notapplicable", false},
 		{"empty is not skippable", "", false},
 	}
 	for _, tt := range tests {

@@ -252,7 +252,7 @@ func mapResultStatus(resultText string) (provider.Result, error) {
 		return provider.ResultPassed, nil
 	case "fail":
 		return provider.ResultFailed, nil
-	case "notapplicable":
+	case "notapplicable", "informational":
 		return provider.ResultSkipped, nil
 	case "error", "unknown":
 		return provider.ResultError, nil

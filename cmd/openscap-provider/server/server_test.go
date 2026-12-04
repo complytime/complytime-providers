@@ -41,6 +41,7 @@ func TestMapResultStatus(t *testing.T) {
 		{"fixed", "fixed", provider.ResultPassed, nil},
 		{"fail", "fail", provider.ResultFailed, nil},
 		{"notapplicable", "notapplicable", provider.ResultSkipped, nil},
+		{"informational", "informational", provider.ResultSkipped, nil},
 		{"error", "error", provider.ResultError, nil},
 		{"unknown", "unknown", provider.ResultError, nil},
 		{"invalid", "invalid", provider.ResultError, errors.New("couldn't match invalid")},
