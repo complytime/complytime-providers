@@ -89,7 +89,7 @@ The [complytime-providers](https://github.com/complytime/complytime-providers) r
 Once the Fedora package is approved, the process will be automated by [Packit](https://packit.dev/docs/fedora-releases-guide) according to [.packit.yaml](https://github.com/complytime/complytime-providers/blob/main/.packit.yaml) configuration file and should only demand a PR review from a Fedora package maintainer.
 
 Once a new GitHub Release is created, Packit will automatically:
-1. Propose PRs to dist-git for the configured branches (rawhide, f44, f43)
+1. Propose PRs to dist-git for the configured branches (rawhide, f45, f44)
 2. After PR merge, trigger Koji builds
 3. Submit Bodhi updates for released Fedora versions
 
