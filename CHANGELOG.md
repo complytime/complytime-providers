@@ -23,6 +23,9 @@
 
 ### Fixed
 
+- **ci**: Stop requesting Packit builds, tests, and downstream updates for
+  end-of-life Fedora 43; retain Fedora 44/45, Rawhide, and existing
+  CentOS Stream 9/10 build coverage.
 - **ci**: Validate the unchanged released complyctl host with a separately pinned,
   reviewed canonical harness so evidence assertions no longer depend on historical
   filename assumptions. Preserve released dependency/build/test validation and report
