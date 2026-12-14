@@ -1,13 +1,19 @@
 package scan
 
 import (
+	"bytes"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
+	"sort"
+	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -210,6 +216,425 @@ func TestWriteSpecFiles(t *testing.T) {
 	gitlabApprovalsData, err := os.ReadFile(gitlabApprovalsPath)
 	require.NoError(t, err)
 	require.Contains(t, string(gitlabApprovalsData), "project-approvals.yaml")
+}
+
+// specRelPaths returns every embedded spec file relative to the embedded
+// "specs" root, mirroring the layout WriteSpecFiles materializes on disk.
+// The list is derived by walking the embedded filesystem itself, so a spec
+// added to the embedded tree is covered automatically instead of escaping
+// a hardcoded list. The result is sorted for determinism.
+func specRelPaths(t *testing.T) []string {
+	t.Helper()
+	var paths []string
+	err := fs.WalkDir(embeddedSpecs, "specs", func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		// Skip the walked root and intermediate directories: only spec
+		// files map to materialized relative paths.
+		if d.IsDir() {
+			return nil
+		}
+		paths = append(paths, strings.TrimPrefix(path, "specs/"))
+		return nil
+	})
+	require.NoError(t, err, "walking the embedded specs tree")
+	sort.Strings(paths)
+	return paths
+}
+
+// embeddedSpecBytes returns the embedded content for one of the relative
+// paths reported by specRelPaths() so tests derive expected bytes from the
+// embedded filesystem instead of hardcoding file contents.
+func embeddedSpecBytes(t *testing.T, relPath string) []byte {
+	t.Helper()
+	data, err := embeddedSpecs.ReadFile("specs/" + relPath)
+	require.NoError(t, err, "reading embedded spec %s", relPath)
+	return data
+}
+
+// requireMaterializedSpecs asserts that every embedded spec file exists under
+// dir with exactly the embedded bytes.
+func requireMaterializedSpecs(t *testing.T, dir string) {
+	t.Helper()
+	for _, relPath := range specRelPaths(t) {
+		path := filepath.Join(dir, filepath.FromSlash(relPath))
+		data, err := os.ReadFile(path)
+		require.NoError(t, err, "reading materialized spec %s", relPath)
+		require.Equal(t, embeddedSpecBytes(t, relPath), data, "content of %s", relPath)
+	}
+}
+
+// pinnedSpecMtime is the fixed old instant tests pin spec mtimes to so
+// assertions are immune to filesystem mtime granularity: any rewrite would
+// move the mtime to the current time.
+const pinnedSpecMtime int64 = 1_000_000_000
+
+// pinSpecMtime pins one materialized spec file's mtime to fixedTime and
+// asserts the filesystem stored the pin, so any later rewrite moves it.
+func pinSpecMtime(t *testing.T, path, relPath string, fixedTime time.Time) {
+	t.Helper()
+	require.NoError(t, os.Chtimes(path, fixedTime, fixedTime), "pinning mtime of %s", relPath)
+	info, err := os.Stat(path)
+	require.NoError(t, err, "stat %s after pinning its mtime", relPath)
+	require.Equal(t, fixedTime, info.ModTime(),
+		"filesystem must store the pinned mtime of %s", relPath)
+}
+
+// requirePinnedMtime asserts a spec file's mtime is still fixedTime. The
+// message parameter keeps each test's failure diagnostic specific.
+func requirePinnedMtime(t *testing.T, path, relPath string, fixedTime time.Time, msg string) {
+	t.Helper()
+	info, err := os.Stat(path)
+	require.NoError(t, err, "stat %s", relPath)
+	require.Equal(t, fixedTime, info.ModTime(), msg, relPath)
+}
+
+// tamperSpec overwrites one materialized spec file with a same-length copy
+// of its embedded bytes whose first byte is flipped. Flipping a single byte
+// keeps the file size identical, so an implementation that only compares
+// sizes would skip the repair. It returns the tampered file's path together
+// with the untampered embedded bytes for the test's post-repair assertions.
+func tamperSpec(t *testing.T, dir, relPath string) (string, []byte) {
+	t.Helper()
+	path := filepath.Join(dir, filepath.FromSlash(relPath))
+	embedded := embeddedSpecBytes(t, relPath)
+	require.NotEmpty(t, embedded, "embedded spec %s must not be empty", relPath)
+	tampered := append([]byte(nil), embedded...)
+	tampered[0] ^= 0xFF
+	require.False(t, bytes.Equal(tampered, embedded),
+		"the tampered copy must differ from the embedded bytes")
+	require.NoError(t, os.WriteFile(path, tampered, 0600))
+	info, err := os.Stat(path)
+	require.NoError(t, err, "stat tampered spec %s", relPath)
+	require.Equal(t, int64(len(embedded)), info.Size(),
+		"the tampered file must keep the embedded length")
+	return path, embedded
+}
+
+func TestWriteSpecFiles_Idempotent(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteSpecFiles(dir))
+	requireMaterializedSpecs(t, dir)
+
+	// Drift one spec's mode to 0640 without touching its bytes: the second
+	// call must leave the mode alone too, proving the content-match skip
+	// preserves mode as well as content and mtime.
+	modeRel := "github/branch-rules.yaml"
+	modePath := filepath.Join(dir, filepath.FromSlash(modeRel))
+	require.NoError(t, os.Chmod(modePath, 0640), "chmod %s to 0640", modeRel)
+
+	// Pin every mtime to a fixed old instant so the final assertion is immune
+	// to filesystem mtime granularity: any rewrite would move the mtime to
+	// the current time.
+	fixedTime := time.Unix(pinnedSpecMtime, 0)
+	type specSnapshot struct {
+		path    string
+		relPath string
+		content []byte
+	}
+	paths := specRelPaths(t)
+	snapshots := make([]specSnapshot, 0, len(paths))
+	for _, relPath := range paths {
+		path := filepath.Join(dir, filepath.FromSlash(relPath))
+		content, err := os.ReadFile(path)
+		require.NoError(t, err, "reading %s before the second call", relPath)
+		snapshots = append(snapshots, specSnapshot{path: path, relPath: relPath, content: content})
+		pinSpecMtime(t, path, relPath, fixedTime)
+	}
+
+	require.NoError(t, WriteSpecFiles(dir))
+
+	for _, snapshot := range snapshots {
+		content, err := os.ReadFile(snapshot.path)
+		require.NoError(t, err)
+		require.Equal(t, snapshot.content, content, "content of %s must be unchanged", snapshot.path)
+		requirePinnedMtime(t, snapshot.path, snapshot.relPath, fixedTime,
+			"mtime of %s must be untouched, proving no rewrite")
+	}
+
+	// The loop above already proved the mode-drifted spec kept its content
+	// and pinned mtime; its mode must survive as well, catching an
+	// implementation that normalizes modes on the skip path without
+	// rewriting content.
+	modeInfo, err := os.Stat(modePath)
+	require.NoError(t, err, "stat %s after the second call", modeRel)
+	require.Equal(t, os.FileMode(0640), modeInfo.Mode().Perm(),
+		"mode of %s must stay 0640, proving the skip path preserves mode", modeRel)
+}
+
+func TestWriteSpecFiles_RepairsModifiedDrift(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteSpecFiles(dir))
+
+	// Tamper with a same-length copy of one spec, so an implementation that
+	// only compares sizes would skip the repair. The pinned sibling mtimes
+	// below catch an implementation that rewrites every file whenever any
+	// one of them differs.
+	driftedRel := "gitlab/branch-protection.yaml"
+	driftedPath, embedded := tamperSpec(t, dir, driftedRel)
+
+	// Pin the mtimes of the two untouched siblings to a fixed old instant:
+	// when the repair skips matching files individually, their mtimes must
+	// stay exactly at the pinned time.
+	fixedTime := time.Unix(pinnedSpecMtime, 0)
+	siblings := []string{
+		"github/branch-rules.yaml",
+		"gitlab/project-approvals.yaml",
+	}
+	for _, relPath := range siblings {
+		path := filepath.Join(dir, filepath.FromSlash(relPath))
+		pinSpecMtime(t, path, relPath, fixedTime)
+	}
+
+	require.NoError(t, WriteSpecFiles(dir))
+	requireMaterializedSpecs(t, dir)
+
+	repaired, err := os.ReadFile(driftedPath)
+	require.NoError(t, err, "reading the tampered file after the repair call")
+	require.Equal(t, embedded, repaired,
+		"the tampered file must be restored to the embedded bytes")
+
+	for _, relPath := range siblings {
+		path := filepath.Join(dir, filepath.FromSlash(relPath))
+		requirePinnedMtime(t, path, relPath, fixedTime,
+			"mtime of untouched sibling %s must stay pinned, proving per-file skip")
+	}
+}
+
+func TestWriteSpecFiles_RepairsUnreadable(t *testing.T) {
+	if os.Geteuid() == 0 {
+		// Root bypasses file permission checks. The two cases reach the
+		// caller's error-to-write fall-through through different helper
+		// branches: TestWriteSpecFiles_RecreatesDeleted hits the os.Stat
+		// ENOENT branch, while the 0200 target below passes stat and fails
+		// at os.Open with EACCES. Only the caller-level fall-through is shared.
+		t.Skip("requires non-root: root bypasses file permission checks")
+	}
+
+	dir := t.TempDir()
+	require.NoError(t, WriteSpecFiles(dir))
+
+	// Drift the file and make it write-only (0200): reading it back fails
+	// with EACCES, so WriteSpecFiles cannot take the content-match skip, while
+	// the owner can still open the file for writing. The drift makes the
+	// repair observable: an implementation that silently skips unreadable
+	// targets would leave the tampered bytes in place.
+	unreadableRel := "github/branch-rules.yaml"
+	unreadablePath, embedded := tamperSpec(t, dir, unreadableRel)
+	require.NoError(t, os.Chmod(unreadablePath, 0200))
+
+	require.NoError(t, WriteSpecFiles(dir))
+
+	// Restore the read bit to inspect the result. The mode itself is
+	// deliberately not asserted: the requirement is only that a write
+	// happened on the unreadable target.
+	require.NoError(t, os.Chmod(unreadablePath, 0600))
+	repaired, err := os.ReadFile(unreadablePath)
+	require.NoError(t, err, "reading the repaired file")
+	require.Equal(t, embedded, repaired,
+		"an unreadable spec file must be rewritten with the embedded bytes")
+}
+
+func TestWriteSpecFiles_RecreatesDeleted(t *testing.T) {
+	// Each subtest owns its destination directory and materializes its own
+	// baseline, so the cases share no state and can run in any order
+	// (including -shuffle).
+	t.Run("deleted file is recreated", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, WriteSpecFiles(dir))
+
+		require.NoError(t, os.Remove(filepath.Join(dir, "github", "branch-rules.yaml")))
+		require.NoError(t, WriteSpecFiles(dir))
+		requireMaterializedSpecs(t, dir)
+	})
+
+	t.Run("deleted directory subtree is recreated", func(t *testing.T) {
+		dir := t.TempDir()
+		require.NoError(t, WriteSpecFiles(dir))
+
+		require.NoError(t, os.RemoveAll(filepath.Join(dir, "gitlab")))
+		require.NoError(t, WriteSpecFiles(dir))
+		requireMaterializedSpecs(t, dir)
+	})
+}
+
+func TestWriteSpecFiles_PreservesModes(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteSpecFiles(dir))
+
+	// Files are created with 0600 and directories with 0750 before the
+	// process umask is applied. Probe the umask with a 0777 directory first
+	// so both expected modes can be asserted exactly: the previous checks,
+	// exact 0600 for files and owner-rwx/no-world for directories, would
+	// also pass for a umask-stripped file mode or a 0700 implementation.
+	ref := t.TempDir()
+	probe := filepath.Join(ref, "probe")
+	require.NoError(t, os.Mkdir(probe, 0777), "creating the umask probe directory")
+	refInfo, err := os.Stat(probe)
+	require.NoError(t, err, "stat the umask probe directory")
+	umask := os.FileMode(0777) &^ refInfo.Mode().Perm()
+
+	wantFile := os.FileMode(0600) &^ umask
+	for _, relPath := range specRelPaths(t) {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(relPath)))
+		require.NoError(t, err, "stat %s", relPath)
+		require.True(t, info.Mode().IsRegular(), "%s must be a regular file", relPath)
+		require.Equal(t, wantFile, info.Mode().Perm(),
+			"mode of %s must be 0600 masked by the umask", relPath)
+	}
+
+	wantDir := os.FileMode(0750) &^ umask
+	dirSet := make(map[string]struct{})
+	for _, relPath := range specRelPaths(t) {
+		for dir := path.Dir(relPath); dir != "." && dir != "/" && dir != ""; dir = path.Dir(dir) {
+			dirSet[dir] = struct{}{}
+		}
+	}
+	dirNames := make([]string, 0, len(dirSet))
+	for dirName := range dirSet {
+		dirNames = append(dirNames, dirName)
+	}
+	sort.Strings(dirNames)
+	for _, dirName := range dirNames {
+		info, err := os.Stat(filepath.Join(dir, dirName))
+		require.NoError(t, err, "stat %s directory", dirName)
+		require.True(t, info.IsDir(), "%s must be a directory", dirName)
+		require.Equal(t, wantDir, info.Mode().Perm(),
+			"mode of the %s directory must be 0750 masked by the umask", dirName)
+	}
+}
+
+func TestWriteSpecFiles_PreservesModeOnDrift(t *testing.T) {
+	dir := t.TempDir()
+	require.NoError(t, WriteSpecFiles(dir))
+
+	// A rewrite must preserve the mode an existing file already carries:
+	// os.WriteFile applies its permission argument only when it creates the
+	// file. 0640 stays readable, so this assertion holds for any uid,
+	// including root.
+	driftedRel := "github/branch-rules.yaml"
+	driftedPath, embedded := tamperSpec(t, dir, driftedRel)
+	require.NoError(t, os.Chmod(driftedPath, 0640))
+
+	require.NoError(t, WriteSpecFiles(dir))
+
+	repaired, err := os.ReadFile(driftedPath)
+	require.NoError(t, err, "reading the repaired file")
+	require.Equal(t, embedded, repaired,
+		"the drifted file must be restored to the embedded bytes")
+	info, err := os.Stat(driftedPath)
+	require.NoError(t, err, "stat the repaired file")
+	require.Equal(t, os.FileMode(0640), info.Mode().Perm(),
+		"rewriting an existing spec must preserve its 0640 mode")
+}
+
+func TestWriteSpecFiles_RepairsSizeMismatch(t *testing.T) {
+	// A size mismatch short-circuits fileContentEqual before its read. Each
+	// subtest materializes its own baseline and leaves the target a regular
+	// file so only the size check stands between it and the repair.
+	cases := []struct {
+		name   string
+		mutate func(embedded []byte) []byte
+	}{
+		{
+			name: "grown file",
+			mutate: func(embedded []byte) []byte {
+				return append(append([]byte(nil), embedded...), 'x')
+			},
+		},
+		{
+			name: "shrunk file",
+			mutate: func(embedded []byte) []byte {
+				return append([]byte(nil), embedded[:len(embedded)-1]...)
+			},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			require.NoError(t, WriteSpecFiles(dir))
+
+			relPath := "github/branch-rules.yaml"
+			path := filepath.Join(dir, filepath.FromSlash(relPath))
+			embedded := embeddedSpecBytes(t, relPath)
+			require.NotEmpty(t, embedded, "embedded spec %s must not be empty", relPath)
+			require.NoError(t, os.WriteFile(path, tc.mutate(embedded), 0600))
+
+			require.NoError(t, WriteSpecFiles(dir))
+			requireMaterializedSpecs(t, dir)
+		})
+	}
+}
+
+func TestWriteSpecFiles_MultipleDestinations(t *testing.T) {
+	first := t.TempDir()
+	second := t.TempDir()
+
+	require.NoError(t, WriteSpecFiles(first))
+	requireMaterializedSpecs(t, first)
+
+	// Pin every first-destination mtime to a fixed old instant so the
+	// final assertion can prove the second call did not rewrite those files:
+	// any rewrite would move the mtime to the current time.
+	fixedTime := time.Unix(pinnedSpecMtime, 0)
+	for _, relPath := range specRelPaths(t) {
+		path := filepath.Join(first, filepath.FromSlash(relPath))
+		pinSpecMtime(t, path, relPath, fixedTime)
+	}
+
+	require.NoError(t, WriteSpecFiles(second))
+	requireMaterializedSpecs(t, second)
+
+	// The second call must not disturb or depend on the first destination.
+	for _, relPath := range specRelPaths(t) {
+		path := filepath.Join(first, filepath.FromSlash(relPath))
+		requirePinnedMtime(t, path, relPath, fixedTime,
+			"mtime of %s in first destination must stay pinned, proving no cross-destination rewrite")
+	}
+	requireMaterializedSpecs(t, first)
+}
+
+func TestWriteSpecFiles_ErrorAndRetry(t *testing.T) {
+	dir := t.TempDir()
+
+	// A directory occupying a spec file path makes the write fail
+	// deterministically without permission tricks, which would not fail
+	// when tests run as root.
+	blocker := filepath.Join(dir, "github", "branch-rules.yaml")
+	require.NoError(t, os.MkdirAll(blocker, 0750))
+
+	err := WriteSpecFiles(dir)
+	require.Error(t, err, "writing a spec under a path occupied by a directory must return an error")
+	require.Contains(t, err.Error(), "writing spec file")
+
+	// A failed call must not latch state: once the blocker is gone, the
+	// next call succeeds and writes the correct bytes.
+	require.NoError(t, os.RemoveAll(blocker))
+	require.NoError(t, WriteSpecFiles(dir))
+	requireMaterializedSpecs(t, dir)
+}
+
+func TestWriteSpecFiles_MkdirFailureAndRetry(t *testing.T) {
+	dir := t.TempDir()
+
+	// A regular file occupying the "github" directory path makes the
+	// directory creation inside WriteSpecFiles fail with ENOTDIR
+	// deterministically, without permission tricks that would not fail
+	// when tests run as root.
+	blocker := filepath.Join(dir, "github")
+	require.NoError(t, os.WriteFile(blocker, []byte("not a directory"), 0600))
+
+	err := WriteSpecFiles(dir)
+	require.Error(t, err,
+		"creating a spec directory under a path occupied by a regular file must return an error")
+	require.Contains(t, err.Error(), "creating spec directory")
+
+	// A failed call must not latch state: once the blocker is gone, the
+	// next call succeeds and writes the correct bytes.
+	require.NoError(t, os.Remove(blocker))
+	require.NoError(t, WriteSpecFiles(dir))
+	requireMaterializedSpecs(t, dir)
 }
 
 func TestResolveSpecPath(t *testing.T) {

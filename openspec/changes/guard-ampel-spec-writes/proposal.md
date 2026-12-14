@@ -9,8 +9,8 @@
 - Compare each embedded spec file's bytes with the existing target before writing.
 - Skip files whose on-disk content already matches; write when the target is missing, unreadable, or different.
 - Keep the decision local to each call: no package-level `sync.Once`, no global cache, no signature change.
-- Propagate read, mkdir, and write errors so a failed Scan fails visibly and can be retried.
-- Preserve the existing output layout and permissions (`0600` files, `0750` directories).
+- Let a target read error fall through to the write so unreadable files' content is rewritten; propagate mkdir, embedded-read, and write errors so a failed Scan fails visibly and can be retried.
+- Preserve the existing output layout; the `0600` (file) and `0750` (directory) modes apply when the provider newly creates files/directories, and existing files keep their permission bits on rewrite.
 
 ## Capabilities
 
