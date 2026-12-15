@@ -26,6 +26,12 @@
 - **ci**: Stop requesting Packit builds, tests, and downstream updates for
   end-of-life Fedora 43; retain Fedora 44/45, Rawhide, and existing
   CentOS Stream 9/10 build coverage.
+- **ampel-provider**: Compare each embedded spec file with the on-disk copy
+  and skip rewriting unchanged files, while still rewriting the content of
+  missing, unreadable, or modified specs; existing files are rewritten in
+  place, so the `0600` create mode is not reapplied to them
+  (Fixes #203).
+  (Spec: `openspec/changes/guard-ampel-spec-writes/specs/ampel-spec-materialization/spec.md`)
 - **ci**: Validate the unchanged released complyctl host with a separately pinned,
   reviewed canonical harness so evidence assertions no longer depend on historical
   filename assumptions. Preserve released dependency/build/test validation and report

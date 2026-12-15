@@ -3,10 +3,12 @@
 package scan
 
 import (
+	"bytes"
 	"embed"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"net/url"
 	"os"
@@ -93,6 +95,8 @@ func buildTokenEnv(repo RepoTarget) []string {
 // WriteSpecFiles writes all embedded spec files to the given directory.
 // It automatically discovers and writes all spec files from the embedded FS,
 // preserving the directory structure (e.g., specs/github/*.yaml, specs/gitlab/*.yaml).
+// Files whose on-disk bytes already match the embedded content are left
+// untouched; missing, unreadable, or modified files are rewritten.
 func WriteSpecFiles(specDir string) error {
 	return fs.WalkDir(embeddedSpecs, "specs", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -122,6 +126,18 @@ func WriteSpecFiles(specDir string) error {
 			return fmt.Errorf("reading embedded spec %s: %w", path, err)
 		}
 
+		// Skip rewriting when the on-disk bytes already match. Any inspection
+		// or read error, and non-regular files, fall through to the write: a
+		// missing, modified, or unreadable file is rewritten; a target the
+		// write cannot repair, such as a directory, fails the call loudly.
+		same, readErr := fileContentEqual(targetPath, content)
+		if readErr != nil {
+			hclog.Default().Debug("could not compare existing spec file; rewriting",
+				"path", targetPath, "error", readErr)
+		} else if same {
+			return nil
+		}
+
 		// Write to target location
 		if err := os.WriteFile(targetPath, content, 0600); err != nil {
 			return fmt.Errorf("writing spec file %s: %w", targetPath, err)
@@ -129,6 +145,37 @@ func WriteSpecFiles(specDir string) error {
 
 		return nil
 	})
+}
+
+// fileContentEqual reports whether the regular file at path holds exactly want.
+// Non-regular targets and size mismatches report false with no error so the
+// caller falls through to a write without reading them. A missing or
+// unreadable target returns an inspection or read error, which the caller also
+// treats as a reason to write. The read is bounded to len(want)+1 bytes so a
+// file that grows after the stat cannot cause an unbounded allocation.
+func fileContentEqual(path string, want []byte) (bool, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return false, err
+	}
+	// A non-regular file or a size mismatch makes an equal read impossible,
+	// so skip the read.
+	if !info.Mode().IsRegular() || info.Size() != int64(len(want)) {
+		return false, nil
+	}
+
+	f, err := os.Open(path)
+	if err != nil {
+		return false, err
+	}
+	// Read-only open, so a close error cannot change the comparison result.
+	defer f.Close()
+
+	got, err := io.ReadAll(io.LimitReader(f, int64(len(want))+1))
+	if err != nil {
+		return false, err
+	}
+	return bytes.Equal(got, want), nil
 }
 
 // ResolveSpecPath resolves a spec reference to an absolute path.
