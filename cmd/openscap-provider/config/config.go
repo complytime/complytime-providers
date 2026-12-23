@@ -75,10 +75,16 @@ func normalizeCPE(cpe string) string {
 	return "cpe:/" + strings.Join(parts, ":")
 }
 
+// cpeVersionIndex is the position of the version in a CPE 2.2 URI split at
+// colons: "cpe", "/part", vendor, product, version.
+const cpeVersionIndex = 4
+
 // cpeMatches reports whether systemCPE and datastreamCPE identify the same
 // platform. Both values are normalized to CPE 2.2 URI format, then compared
 // using case-insensitive component-prefix matching: the shorter CPE must be
 // a component-wise prefix of the longer one (components are colon-separated).
+// A datastream version also matches a system version that extends it by a
+// minor release, as "10" does "10.3".
 func cpeMatches(systemCPE, datastreamCPE string) bool {
 	sys := strings.ToLower(normalizeCPE(systemCPE))
 	ds := strings.ToLower(normalizeCPE(datastreamCPE))
@@ -87,14 +93,14 @@ func cpeMatches(systemCPE, datastreamCPE string) bool {
 	}
 	sysParts := strings.Split(sys, ":")
 	dsParts := strings.Split(ds, ":")
-	shorter, longer := sysParts, dsParts
-	if len(sysParts) > len(dsParts) {
-		shorter, longer = dsParts, sysParts
-	}
-	for i, part := range shorter {
-		if part != longer[i] {
-			return false
+	for i := range min(len(sysParts), len(dsParts)) {
+		if sysParts[i] == dsParts[i] {
+			continue
 		}
+		if i == cpeVersionIndex && strings.HasPrefix(sysParts[i], dsParts[i]+".") {
+			continue
+		}
+		return false
 	}
 	return true
 }
