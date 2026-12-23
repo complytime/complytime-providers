@@ -293,6 +293,48 @@ func TestCPEMatches_DifferentVersion(t *testing.T) {
 	))
 }
 
+func TestCPEMatches_SystemMinorReleaseOfDatastreamVersion(t *testing.T) {
+	assert.True(t, cpeMatches(
+		"cpe:/o:redhat:enterprise_linux:10.3",
+		"cpe:/o:redhat:enterprise_linux:10",
+	))
+}
+
+func TestCPEMatches_SystemMinorReleaseCPE23(t *testing.T) {
+	assert.True(t, cpeMatches(
+		"cpe:2.3:o:redhat:enterprise_linux:10.3:*:*:*:*:*:*:*",
+		"cpe:/o:redhat:enterprise_linux:10",
+	))
+}
+
+func TestCPEMatches_DatastreamMinorReleaseOfSystemVersion(t *testing.T) {
+	assert.False(t, cpeMatches(
+		"cpe:/o:redhat:enterprise_linux:10",
+		"cpe:/o:redhat:enterprise_linux:10.3",
+	))
+}
+
+func TestCPEMatches_VersionPrefixWithoutDot(t *testing.T) {
+	assert.False(t, cpeMatches(
+		"cpe:/o:redhat:enterprise_linux:10.3",
+		"cpe:/o:redhat:enterprise_linux:1",
+	))
+}
+
+func TestCPEMatches_DifferentMinorRelease(t *testing.T) {
+	assert.False(t, cpeMatches(
+		"cpe:/o:redhat:enterprise_linux:10.3",
+		"cpe:/o:redhat:enterprise_linux:10.2",
+	))
+}
+
+func TestCPEMatches_MinorReleaseDifferentProduct(t *testing.T) {
+	assert.False(t, cpeMatches(
+		"cpe:/o:centos:centos:10.3",
+		"cpe:/o:redhat:enterprise_linux:10",
+	))
+}
+
 func TestCPEMatches_CrossFormat_CPE23SystemVs22Datastream(t *testing.T) {
 	assert.True(t, cpeMatches(
 		"cpe:2.3:o:centos:centos:10:*:*:*:*:*:*:*",
