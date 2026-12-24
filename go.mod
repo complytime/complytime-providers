@@ -3,7 +3,7 @@ module github.com/complytime/complytime-providers
 go 1.26.12
 
 require (
-	github.com/antchfx/xmlquery v1.5.2
+	github.com/antchfx/xmlquery v1.6.0
 	github.com/complytime/complyctl v1.2.0
 	github.com/goccy/go-yaml v1.19.2
 	github.com/hashicorp/go-hclog v1.6.3
@@ -11,7 +11,7 @@ require (
 )
 
 require (
-	github.com/antchfx/xpath v1.3.9 // indirect
+	github.com/antchfx/xpath v1.4.0 // indirect
 	github.com/fatih/color v1.18.0 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
