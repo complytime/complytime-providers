@@ -299,17 +299,11 @@ Loop:
 
 // UnaryExpr ::= UnionExpr | '-' UnaryExpr
 func (p *parser) parseUnaryExpr(n node) node {
-	minus := false
-	// ignore '-' sequence
-	for p.r.typ == itemMinus {
+	if p.r.typ == itemMinus {
 		p.next()
-		minus = !minus
+		return newOperatorNode("*", p.parseUnaryExpr(n), newOperandNode(float64(-1)))
 	}
-	opnd := p.parseUnionExpr(n)
-	if minus {
-		opnd = newOperatorNode("*", opnd, newOperandNode(float64(-1)))
-	}
-	return opnd
+	return p.parseUnionExpr(n)
 }
 
 // UnionExpr ::= PathExpr | UnionExpr '|' PathExpr
@@ -440,6 +434,9 @@ func (p *parser) parseStep(n node) (opnd node) {
 
 // Expr ::= '(' Step ("," Step)* ')'
 func (p *parser) parseSequence(n node) (opnd node) {
+	if p.d = p.d + 1; p.d > 200 {
+		panic("the xpath query is too complex(depth > 200)")
+	}
 	p.skipItem(itemLParens)
 	opnd = p.parseStep(n)
 	for {
@@ -451,6 +448,7 @@ func (p *parser) parseSequence(n node) (opnd node) {
 		opnd = newOperatorNode("|", opnd, opnd2)
 	}
 	p.skipItem(itemRParens)
+	p.d--
 	return opnd
 }
 

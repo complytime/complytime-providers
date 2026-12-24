@@ -41,6 +41,15 @@ var builderProps = struct {
 type builder struct {
 	parseDepth int
 	firstInput query
+	// pinStep keeps firstInput on the step whose predicate is being
+	// compiled. An axis inside that predicate must not replace it.
+	pinStep bool
+}
+
+// isUniversalNodeTest reports whether an axis node carries the node() node test,
+// which is the only node test the "//" abbreviation expands to.
+func isUniversalNodeTest(n *axisNode) bool {
+	return n.typeTest == allNode && n.LocalName == "" && n.Prefix == "" && n.Prop == ""
 }
 
 // axisPredicate creates a predicate to predicating for this axis node.
@@ -75,7 +84,9 @@ func (b *builder) processAxis(root *axisNode, flags flag, props *builderProp) (q
 		qyInput  query
 		qyOutput query
 	)
-	b.firstInput = nil
+	if !b.pinStep {
+		b.firstInput = nil
+	}
 	predicate := axisPredicate(root)
 
 	if root.Input == nil {
@@ -85,7 +96,7 @@ func (b *builder) processAxis(root *axisNode, flags flag, props *builderProp) (q
 		inputFlags := flagsEnum.None
 		if (flags & flagsEnum.Filter) == 0 {
 			if root.AxisType == "child" && (root.Input.Type() == nodeAxis) {
-				if input := root.Input.(*axisNode); input.AxisType == "descendant-or-self" {
+				if input := root.Input.(*axisNode); input.AxisType == "descendant-or-self" && isUniversalNodeTest(input) {
 					var qyGrandInput query
 					if input.Input != nil {
 						qyGrandInput, err = b.processNode(input.Input, flagsEnum.SmartDesc, props)
@@ -155,7 +166,8 @@ func (b *builder) processAxis(root *axisNode, flags flag, props *builderProp) (q
 	case "self":
 		qyOutput = &selfQuery{Input: qyInput, Predicate: predicate}
 	case "namespace":
-		// haha,what will you do someting??
+		// NodeNavigator cannot move to namespace nodes.
+		return nil, errors.New("xpath: namespace axis is not supported")
 	default:
 		err = fmt.Errorf("unknown axe type: %s", root.AxisType)
 		return nil, err
@@ -211,17 +223,31 @@ func (b *builder) processFilter(root *filterNode, flags flag, props *builderProp
 		inputFlags |= flagsEnum.Filter
 	}
 
+	savedInput := b.firstInput
+	savedPin := b.pinStep
+	b.pinStep = false
 	qyInput, err := b.processNode(root.Input, inputFlags, props)
 	if err != nil {
+		b.pinStep = savedPin
+		b.firstInput = savedInput
 		return nil, err
 	}
-	firstInput := b.firstInput
+	step := b.firstInput
 
+	// position() and last() read firstInput while the predicate is
+	// compiled. A path in that predicate, such as @class or a child
+	// step, would otherwise replace the step they count.
+	b.pinStep = true
 	var propsCond builderProp
 	cond, err := b.processNode(root.Condition, flags, &propsCond)
+	b.pinStep = savedPin
+	if savedPin {
+		b.firstInput = savedInput
+	}
 	if err != nil {
 		return nil, err
 	}
+	firstInput := step
 
 	// Checking whether is number
 	if canBeNumber(cond) || ((propsCond & (builderProps.HasPosition | builderProps.HasLast)) != 0) {
@@ -259,6 +285,18 @@ func (b *builder) processFilter(root *filterNode, flags flag, props *builderProp
 				rootQuery = &contextQuery{}
 				parent    query
 			)
+			// In a[@x][1], firstInput is the filter for [@x]. The position
+			// counts the nodes the step selects for each context node, so
+			// rewrite the step below the earlier predicates. last() is
+			// counted over the whole input by lastFuncQuery and is left
+			// as it is.
+			for (propsCond & builderProps.HasLast) == 0 {
+				f, ok := firstInput.(*filterQuery)
+				if !ok {
+					break
+				}
+				firstInput = f.Input
+			}
 			switch axisQuery := firstInput.(type) {
 			case *ancestorQuery:
 				if _, ok := axisQuery.Input.(*contextQuery); !ok {
@@ -316,20 +354,24 @@ func (b *builder) processFilter(root *filterNode, flags flag, props *builderProp
 					axisQuery.Input = rootQuery
 				}
 			}
-			b.firstInput = nil
-			child := &filterQuery{Input: qyInput, Predicate: cond, NoPosition: false}
+			if !savedPin {
+				b.firstInput = nil
+			}
+			child := &filterQuery{Input: qyInput, Predicate: cond, Positional: true}
 			if parent != nil {
 				return &mergeQuery{Input: parent, Child: child}, nil
 			}
 			return child, nil
 		}
-		b.firstInput = nil
+		if !savedPin {
+			b.firstInput = nil
+		}
 	}
 
 	resultQuery := &filterQuery{
 		Input:      qyInput,
 		Predicate:  cond,
-		NoPosition: (propsCond & builderProps.HasPosition) == 0,
+		Positional: (propsCond & builderProps.HasPosition) != 0,
 	}
 	return resultQuery, nil
 }
@@ -342,12 +384,18 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 	var qyOutput query
 	switch root.FuncName {
 	case "lower-case":
+		if len(root.Args) != 1 {
+			return nil, errors.New("xpath: lower-case function must have one parameter")
+		}
 		arg, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
 			return nil, err
 		}
 		qyOutput = &functionQuery{Func: lowerCaseFunc(arg)}
 	case "starts-with":
+		if len(root.Args) != 2 {
+			return nil, errors.New("xpath: starts-with function must have two parameters")
+		}
 		arg1, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
 			return nil, err
@@ -358,6 +406,9 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 		qyOutput = &functionQuery{Func: startwithFunc(arg1, arg2)}
 	case "ends-with":
+		if len(root.Args) != 2 {
+			return nil, errors.New("xpath: ends-with function must have two parameters")
+		}
 		arg1, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
 			return nil, err
@@ -368,6 +419,9 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 		qyOutput = &functionQuery{Func: endwithFunc(arg1, arg2)}
 	case "contains":
+		if len(root.Args) != 2 {
+			return nil, errors.New("xpath: contains function must have two parameters")
+		}
 		arg1, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
 			return nil, err
@@ -401,8 +455,8 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		qyOutput = &functionQuery{Func: matchesFunc(arg1, arg2)}
 	case "substring":
 		//substring( string , start [, length] )
-		if len(root.Args) < 2 {
-			return nil, errors.New("xpath: substring function must have at least two parameter")
+		if len(root.Args) < 2 || len(root.Args) > 3 {
+			return nil, errors.New("xpath: substring function must have two or three parameters")
 		}
 		var (
 			arg1, arg2, arg3 query
@@ -440,15 +494,24 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 	case "string-length":
 		// string-length( [string] )
-		if len(root.Args) < 1 {
-			return nil, errors.New("xpath: string-length function must have at least one parameter")
+		if len(root.Args) > 1 {
+			return nil, errors.New("xpath: string-length function must have at most one parameter")
 		}
-		arg1, err := b.processNode(root.Args[0], flagsEnum.None, props)
+		var arg node
+		if len(root.Args) > 0 {
+			arg = root.Args[0]
+		} else {
+			arg = newAxisNode("self", allNode, "", "", "", nil)
+		}
+		arg1, err := b.processNode(arg, flagsEnum.None, props)
 		if err != nil {
 			return nil, err
 		}
 		qyOutput = &functionQuery{Func: stringLengthFunc(arg1)}
 	case "normalize-space":
+		if len(root.Args) > 1 {
+			return nil, errors.New("xpath: normalize-space function must have at most one parameter")
+		}
 		var arg node
 		if len(root.Args) > 0 {
 			arg = root.Args[0]
@@ -491,6 +554,16 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		if arg1, err = b.processNode(root.Args[0], flagsEnum.None, props); err != nil {
 			return nil, err
 		}
+		if srcNode, ok := root.Args[1].(*operandNode); ok {
+			if src, ok := srcNode.Val.(string); ok {
+				if dstNode, ok := root.Args[2].(*operandNode); ok {
+					if dst, ok := dstNode.Val.(string); ok {
+						qyOutput = &functionQuery{Func: translateFuncConst(arg1, src, dst)}
+						break
+					}
+				}
+			}
+		}
 		if arg2, err = b.processNode(root.Args[1], flagsEnum.None, props); err != nil {
 			return nil, err
 		}
@@ -499,8 +572,8 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 		qyOutput = &functionQuery{Func: translateFunc(arg1, arg2, arg3)}
 	case "not":
-		if len(root.Args) == 0 {
-			return nil, errors.New("xpath: not function must have at least one parameter")
+		if len(root.Args) != 1 {
+			return nil, errors.New("xpath: not function must have one parameter")
 		}
 		argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
@@ -530,22 +603,43 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 			qyOutput = &functionQuery{Func: namespaceFunc(arg)}
 		}
 	case "true", "false":
+		if len(root.Args) != 0 {
+			return nil, fmt.Errorf("xpath: %s function must have no parameters", root.FuncName)
+		}
 		val := root.FuncName == "true"
 		qyOutput = &functionQuery{
 			Func: func(_ query, _ iterator) interface{} {
 				return val
 			},
 		}
+	case "lang":
+		if len(root.Args) != 1 {
+			return nil, errors.New("xpath: lang function must have one parameter")
+		}
+		argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
+		if err != nil {
+			return nil, err
+		}
+		qyOutput = &functionQuery{Func: langFunc(argQuery)}
 	case "last":
+		if len(root.Args) != 0 {
+			return nil, errors.New("xpath: last function must have no parameters")
+		}
 		qyOutput = &functionQuery{Input: b.firstInput, Func: lastFunc()}
 		*props |= builderProps.HasLast
 	case "position":
+		if len(root.Args) != 0 {
+			return nil, errors.New("xpath: position function must have no parameters")
+		}
 		qyOutput = &functionQuery{Input: b.firstInput, Func: positionFunc()}
 		*props |= builderProps.HasPosition
 	case "boolean", "number", "string":
 		var inp query
 		if len(root.Args) > 1 {
 			return nil, fmt.Errorf("xpath: %s function must have at most one parameter", root.FuncName)
+		}
+		if len(root.Args) == 0 && root.FuncName == "boolean" {
+			return nil, errors.New("xpath: boolean function must have one parameter")
 		}
 		if len(root.Args) == 1 {
 			argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
@@ -563,8 +657,8 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 			qyOutput = &functionQuery{Func: numberFunc(inp)}
 		}
 	case "count":
-		if len(root.Args) == 0 {
-			return nil, fmt.Errorf("xpath: count(node-sets) function must with have parameters node-sets")
+		if len(root.Args) != 1 {
+			return nil, errors.New("xpath: count function must have one parameter")
 		}
 		argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
@@ -572,8 +666,8 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 		qyOutput = &functionQuery{Func: countFunc(argQuery)}
 	case "sum":
-		if len(root.Args) == 0 {
-			return nil, fmt.Errorf("xpath: sum(node-sets) function must with have parameters node-sets")
+		if len(root.Args) != 1 {
+			return nil, errors.New("xpath: sum function must have one parameter")
 		}
 		argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
@@ -581,8 +675,8 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 		qyOutput = &functionQuery{Func: sumFunc(argQuery)}
 	case "ceiling", "floor", "round":
-		if len(root.Args) == 0 {
-			return nil, fmt.Errorf("xpath: ceiling(node-sets) function must with have parameters node-sets")
+		if len(root.Args) != 1 {
+			return nil, fmt.Errorf("xpath: %s function must have one parameter", root.FuncName)
 		}
 		argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
@@ -610,8 +704,8 @@ func (b *builder) processFunction(root *functionNode, props *builderProp) (query
 		}
 		qyOutput = &functionQuery{Func: concatFunc(args...)}
 	case "reverse":
-		if len(root.Args) == 0 {
-			return nil, fmt.Errorf("xpath: reverse(node-sets) function must with have parameters node-sets")
+		if len(root.Args) != 1 {
+			return nil, errors.New("xpath: reverse function must have one parameter")
 		}
 		argQuery, err := b.processNode(root.Args[0], flagsEnum.None, props)
 		if err != nil {
@@ -714,10 +808,14 @@ func (b *builder) processNode(root node, flags flag, props *builderProp) (q quer
 		q = &absoluteQuery{}
 	case nodeAxis:
 		q, err = b.processAxis(root.(*axisNode), flags, props)
-		b.firstInput = q
+		if !b.pinStep {
+			b.firstInput = q
+		}
 	case nodeFilter:
 		q, err = b.processFilter(root.(*filterNode), flags, props)
-		b.firstInput = q
+		if !b.pinStep {
+			b.firstInput = q
+		}
 	case nodeFunction:
 		q, err = b.processFunction(root.(*functionNode), props)
 	case nodeOperator:
@@ -728,7 +826,9 @@ func (b *builder) processNode(root node, flags flag, props *builderProp) (q quer
 			return
 		}
 		q = &groupQuery{Input: q}
-		b.firstInput = q
+		if !b.pinStep {
+			b.firstInput = q
+		}
 	case nodeVariable:
 		// Variables have no binding in a compiled expression, so they cannot
 		// resolve to a query. A bare "$x" already surfaces as an undeclared
