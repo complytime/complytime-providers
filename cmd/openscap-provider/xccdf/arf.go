@@ -69,6 +69,12 @@ func FindOVALCheckContentRef(rule *xmlquery.Node) *xmlquery.Node {
 	return nil
 }
 
+// RuleShortName returns the rule ID without the ComplianceAsCode prefix.
+// An ID from other content is returned unchanged.
+func RuleShortName(ruleID string) string {
+	return strings.TrimPrefix(ruleID, ruleIDPrefix)
+}
+
 // ParseCheck extracts the requirement ID (short name) from an OVAL
 // check-content-ref node's name attribute.
 func ParseCheck(check *xmlquery.Node) (string, error) {

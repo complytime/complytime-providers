@@ -184,14 +184,15 @@ func resolveRuleResult(result *xmlquery.Node, ruleTable map[string]*xmlquery.Nod
 }
 
 func buildAssessmentLog(rule, result *xmlquery.Node, ruleIDRef, resultText, target string, ruleToMatchID map[string]string) (provider.AssessmentLog, bool, error) {
-	ovalRefEl := xccdf.FindOVALCheckContentRef(rule)
-	if ovalRefEl == nil {
-		return provider.AssessmentLog{}, true, nil
-	}
-
-	xccdfShortName, err := xccdf.ParseCheck(ovalRefEl)
-	if err != nil {
-		return provider.AssessmentLog{}, false, err
+	// Rules without an OVAL check, such as Script Check Engine (SCE) rules,
+	// are identified by the rule ID alone.
+	xccdfShortName := xccdf.RuleShortName(ruleIDRef)
+	if ovalRefEl := xccdf.FindOVALCheckContentRef(rule); ovalRefEl != nil {
+		var err error
+		xccdfShortName, err = xccdf.ParseCheck(ovalRefEl)
+		if err != nil {
+			return provider.AssessmentLog{}, false, err
+		}
 	}
 
 	mappedResult, err := mapResultStatus(resultText)

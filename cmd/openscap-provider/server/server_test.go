@@ -732,6 +732,52 @@ func TestBuildAssessmentsFromARF_NotSelected(t *testing.T) {
 	assert.Empty(t, assessments, "notselected must still be skipped")
 }
 
+func TestBuildAssessmentsFromARF_NonOVALChecks(t *testing.T) {
+	xml := `<root xmlns:ds="http://scap.nist.gov/schema/scap/source/1.2"
+	              xmlns:xccdf-1.2="http://checklists.nist.gov/xccdf/1.2">
+		<target>host1</target>
+		<ds:component>
+			<xccdf-1.2:Benchmark>
+				<xccdf-1.2:Rule id="xccdf_org.ssgproject.content_rule_oval_pass">
+					<xccdf-1.2:check system="http://oval.mitre.org/XMLSchema/oval-definitions-5">
+						<xccdf-1.2:check-content-ref name="oval:ssg-oval_pass:def:1"/>
+					</xccdf-1.2:check>
+				</xccdf-1.2:Rule>
+				<xccdf-1.2:Rule id="xccdf_org.ssgproject.content_rule_sce_pass">
+					<xccdf-1.2:check system="http://open-scap.org/page/SCE">
+						<xccdf-1.2:check-content-ref href="sce_pass.sh"/>
+					</xccdf-1.2:check>
+				</xccdf-1.2:Rule>
+				<xccdf-1.2:Rule id="xccdf_org.ssgproject.content_rule_sce_fail">
+					<xccdf-1.2:check system="http://open-scap.org/page/SCE">
+						<xccdf-1.2:check-content-ref href="sce_fail.sh"/>
+					</xccdf-1.2:check>
+				</xccdf-1.2:Rule>
+				<xccdf-1.2:Rule id="xccdf_org.ssgproject.content_rule_manual"/>
+			</xccdf-1.2:Benchmark>
+		</ds:component>
+		<rule-result idref="xccdf_org.ssgproject.content_rule_oval_pass"><result>pass</result></rule-result>
+		<rule-result idref="xccdf_org.ssgproject.content_rule_sce_pass"><result>pass</result></rule-result>
+		<rule-result idref="xccdf_org.ssgproject.content_rule_sce_fail"><result>fail</result></rule-result>
+		<rule-result idref="xccdf_org.ssgproject.content_rule_manual"><result>notchecked</result></rule-result>
+	</root>`
+	node, err := xmlquery.Parse(strings.NewReader(xml))
+	require.NoError(t, err)
+	assessments, err := buildAssessmentsFromARF(node, map[string]string{"sce_fail": "plan-id"})
+	require.NoError(t, err)
+
+	got := map[string]provider.Result{}
+	for _, a := range assessments {
+		require.Len(t, a.Steps, 1)
+		got[a.RequirementID] = a.Steps[0].Result
+	}
+	assert.Equal(t, map[string]provider.Result{
+		"oval_pass": provider.ResultPassed,
+		"sce_pass":  provider.ResultPassed,
+		"plan-id":   provider.ResultFailed,
+	}, got)
+}
+
 func TestFindOVALCheckContentRef_NoChecks(t *testing.T) {
 	node, err := xmlquery.Parse(strings.NewReader("<rule></rule>"))
 	require.NoError(t, err)
